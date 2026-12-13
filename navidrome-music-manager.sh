@@ -3,12 +3,12 @@ set -Eeuo pipefail
 
 # ==================================================
 # Navidrome Music Manager
-# Version: 1.0.1
+# Version: 1.0.2
 # Last updated: 2026-12-13
 # Platform: Proxmox VE / LXC 104
 # ==================================================
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.0.2"
 SCRIPT_UPDATED="2026-12-13"
 
 CT_ID=104
@@ -114,7 +114,6 @@ navidrome_cli() {
 # 1. Remove lower-quality audio duplicates (FLAC > M4A > MP3)
 # --------------------------------------------------
 
-
 remove_mp3_duplicates() {
     echo
     echo "=== AUDIO FORMAT CLEANUP ==="
@@ -148,31 +147,22 @@ for path in root.rglob("*"):
 
     ext = path.suffix.lower()
 
-    if ext not in priority:
-        continue
-
-    key = (path.parent.resolve(), path.stem.casefold())
-    groups[key].append(path)
+    if ext in priority:
+        key = (path.parent.resolve(), path.stem.casefold())
+        groups[key].append(path)
 
 replacements = {}
 
-# Determine which files should be removed.
+# Select the best available format.
 for files in groups.values():
-    available = [
-        f for f in files
-        if f.suffix.lower() in priority
-    ]
+    files.sort(key=lambda f: priority[f.suffix.lower()])
 
-    if len(available) < 2:
+    if len(files) < 2:
         continue
 
-    available.sort(
-        key=lambda f: priority[f.suffix.lower()]
-    )
+    best = files[0]
 
-    best = available[0]
-
-    for candidate in available[1:]:
+    for candidate in files[1:]:
         if candidate.suffix.lower() != best.suffix.lower():
             replacements[candidate.resolve()] = best.resolve()
 
@@ -188,7 +178,7 @@ for old, new in sorted(replacements.items()):
     print(f"  KEEP:   {new.relative_to(root)}")
     print()
 
-# Find M3U files and update references before deleting audio files.
+# Prepare M3U playlist updates.
 playlist_updates = []
 
 for playlist in root.rglob("*"):
@@ -200,22 +190,18 @@ for playlist in root.rglob("*"):
 
     try:
         original = playlist.read_text(encoding="utf-8-sig")
-    except UnicodeDecodeError:
+    except (OSError, UnicodeError) as error:
         print(f"ERROR: Cannot read playlist: {playlist}")
+        print(error)
         sys.exit(1)
 
-    lines = original.splitlines()
-    changed = False
     updated_lines = []
+    changed = False
 
-    for line in lines:
+    for line in original.splitlines():
         stripped = line.strip()
 
-        if not stripped or stripped.startswith("#"):
-            updated_lines.append(line)
-            continue
-
-        if "://" in stripped:
+        if not stripped or stripped.startswith("#") or "://" in stripped:
             updated_lines.append(line)
             continue
 
@@ -234,19 +220,43 @@ for playlist in root.rglob("*"):
         replacement = replacements.get(target)
 
         if replacement:
-            new_path = os.path.relpath(replacement, root)
-            updated_lines.append(new_path)
+            updated_lines.append(os.path.relpath(replacement, root))
             changed = True
         else:
             updated_lines.append(line)
 
     if changed:
-        playlist_updates.append((playlist, "\n".join(updated_lines) + "\n"))
+        playlist_updates.append(
+            (playlist, "\n".join(updated_lines) + "\n")
+        )
 
-# Write updated playlists before deleting files.
+print(f"Playlists to update: {len(playlist_updates)}")
+print()
+
+# Ask for confirmation through the actual terminal.
+try:
+    with open("/dev/tty", "r", encoding="utf-8") as tty:
+        print(
+            f"Delete {len(replacements)} lower-quality files? [y/N]: ",
+            end="",
+            flush=True
+        )
+        answer = tty.readline().strip().lower()
+except OSError:
+    print("ERROR: Cannot access interactive terminal.")
+    print("No files were deleted.")
+    sys.exit(1)
+
+if answer not in ("y", "yes"):
+    print("Operation cancelled. No files were deleted.")
+    sys.exit(0)
+
+# Update playlists after confirmation.
 try:
     for playlist, content in playlist_updates:
-        playlist.write_text(content, encoding="utf-8")
+        temp_file = playlist.with_name(playlist.name + ".tmp")
+        temp_file.write_text(content, encoding="utf-8")
+        temp_file.replace(playlist)
 except OSError as error:
     print(f"ERROR: Failed to update playlist: {error}")
     print("Audio files have NOT been deleted.")
@@ -255,14 +265,7 @@ except OSError as error:
 print(f"Playlists updated: {len(playlist_updates)}")
 print()
 
-answer = input(
-    f"Delete {len(replacements)} lower-quality files? [y/N]: "
-).strip().lower()
-
-if answer not in ("y", "yes"):
-    print("Operation cancelled. Audio files were not deleted.")
-    sys.exit(0)
-
+# Delete lower-quality files.
 deleted = 0
 failed = 0
 
@@ -278,11 +281,10 @@ for old in replacements:
 print()
 print("Cleanup completed.")
 print(f"Deleted: {deleted}")
-print(f"Failed:  {failed}")
+print(f"Failed: {failed}")
 print(f"Updated playlists: {len(playlist_updates)}")
 PY
 }
-
 
 # --------------------------------------------------
 # 2. Remove duplicate tracks inside M3U

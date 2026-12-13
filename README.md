@@ -1,5 +1,7 @@
 # Navidrome Music Manager
 
+<img width="1699" height="1274" alt="preview" src="https://github.com/user-attachments/assets/1a72632c-69a7-40de-a7b0-dd39e7834a9c" />
+
 An interactive Bash utility for managing and maintaining a Navidrome music library.
 
 The project was originally developed for a **Proxmox VE environment with Navidrome running inside an LXC container**. It automates common music library maintenance tasks, including audio duplicate removal, M3U playlist management, library scanning, and artwork maintenance.
